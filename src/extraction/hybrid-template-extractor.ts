@@ -1,9 +1,14 @@
-import { Edge, ExtractionError, ExtractionResult, Language, Node, UnresolvedReference } from '../types';
+import { Edge, EdgeKind, ExtractionError, ExtractionResult, Language, Node, UnresolvedReference } from '../types';
 import { generateNodeId } from './tree-sitter-helpers';
 import { TreeSitterExtractor } from './tree-sitter';
 import { isLanguageSupported } from './grammars';
+import { AstroBlock, astroComponentTags, astroTemplateExpressions, blankModuleSyntax, parseAstroSource } from './astro-template';
 
 type EmbeddedBlock = { content: string; startLine: number; language: Language };
+
+const ASTRO_RENDER_FUNCTION = '__astro_render__';
+const ASTRO_TEMPLATE_FUNCTION = '__astro_template__';
+const CALL_REFERENCE_KINDS = new Set<EdgeKind>(['calls', 'instantiates']);
 
 export class AstroExtractor {
   private nodes: Node[] = [];
@@ -17,10 +22,14 @@ export class AstroExtractor {
     const startTime = Date.now();
     try {
       const component = this.createComponentNode();
-      for (const block of [...this.extractFrontmatterBlocks(), ...this.extractScriptBlocks()]) {
-        this.processEmbeddedBlock(block, component.id);
+      const astro = parseAstroSource(this.source);
+      if (astro.frontmatter) {
+        this.processEmbeddedBlock(astro.frontmatter, component.id);
+        this.extractRenderCalls(astro.frontmatter, component.id);
       }
-      this.extractTemplateComponents(component.id);
+      for (const block of astro.scripts) this.processEmbeddedBlock(block, component.id);
+      this.extractTemplateComponents(astro.template, component.id);
+      this.extractTemplateCalls(astro.template, component.id);
     } catch (error) {
       this.errors.push({ message: `Astro extraction error: ${error instanceof Error ? error.message : String(error)}`, severity: 'error', code: 'parse_error' });
     }
@@ -48,40 +57,59 @@ export class AstroExtractor {
     return node;
   }
 
-  private extractFrontmatterBlocks(): EmbeddedBlock[] {
-    const match = this.source.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-    return match ? [{ content: match[1] ?? '', startLine: 2, language: 'typescript' }] : [];
-  }
-
-  private extractScriptBlocks(): EmbeddedBlock[] {
-    const blocks: EmbeddedBlock[] = [];
-    const regex = /<script(\s[^>]*)?>([\s\S]*?)<\/script>/gi;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(this.source)) !== null) {
-      const attrs = match[1] ?? '';
-      const language: Language = /lang\s*=\s*["'](?:ts|typescript)["']/i.test(attrs) ? 'typescript' : 'javascript';
-      blocks.push({ content: match[2] ?? '', startLine: lineNumber(this.source, match.index) + 1, language });
-    }
-    return blocks;
-  }
-
-  private extractTemplateComponents(componentNodeId: string): void {
-    const covered = coveredRanges(this.source, /<script(\s[^>]*)?>[\s\S]*?<\/script>/gi);
-    const tagRegex = /<([A-Z][A-Za-z0-9_.]*)\b/g;
-    let match: RegExpExecArray | null;
-    while ((match = tagRegex.exec(this.source)) !== null) {
-      if (covered.some(([start, end]) => match!.index >= start && match!.index <= end)) continue;
-      const name = (match[1] ?? '').split('.').pop();
-      if (!name) continue;
+  private extractTemplateComponents(template: string, componentNodeId: string): void {
+    for (const tag of astroComponentTags(template)) {
       this.unresolvedReferences.push({
         fromNodeId: componentNodeId,
-        referenceName: name,
+        referenceName: tag.name,
         referenceKind: 'references',
-        line: lineNumber(this.source, match.index),
-        column: columnNumber(this.source, match.index),
+        line: tag.line,
+        column: tag.column,
         filePath: this.filePath,
         language: 'astro',
       });
+    }
+  }
+
+  // Frontmatter runs on every render, so calls in its top-level initializers (`const x = await load()`) belong to
+  // the component; the module pass keeps only statement-level calls.
+  private extractRenderCalls(frontmatter: AstroBlock, componentNodeId: string): void {
+    const wrapped = `async function ${ASTRO_RENDER_FUNCTION}() {\n${blankModuleSyntax(frontmatter.content)}\n}`;
+    this.adoptWrapperCalls(wrapped, 'typescript', ASTRO_RENDER_FUNCTION, componentNodeId, (line) => line + frontmatter.startLine - 2);
+  }
+
+  private extractTemplateCalls(template: string, componentNodeId: string): void {
+    const expressions = astroTemplateExpressions(template);
+    if (expressions.length === 0) return;
+    const lines = [`function ${ASTRO_TEMPLATE_FUNCTION}() {`];
+    const fileLines = [0, 0];
+    for (const expression of expressions) {
+      const value = expression.text.trimStart().startsWith('...') ? `[${expression.text}]` : expression.text;
+      `;(${value});`.split('\n').forEach((line, offset) => {
+        lines.push(line);
+        fileLines.push(expression.line + offset);
+      });
+    }
+    lines.push('}');
+    this.adoptWrapperCalls(lines.join('\n'), 'tsx', ASTRO_TEMPLATE_FUNCTION, componentNodeId, (line) => fileLines[line] ?? line);
+  }
+
+  private adoptWrapperCalls(code: string, language: Language, wrapperName: string, componentNodeId: string, fileLine: (line: number) => number): void {
+    if (!isLanguageSupported(language)) return;
+    const result = new TreeSitterExtractor(this.filePath, code, language).extract();
+    const wrapper = result.nodes.find((node) => node.kind === 'function' && node.name === wrapperName);
+    if (!wrapper) return;
+    const seen = new Set(this.unresolvedReferences.map(referenceKey));
+    for (const ref of result.unresolvedReferences) {
+      if (ref.fromNodeId !== wrapper.id || !CALL_REFERENCE_KINDS.has(ref.referenceKind)) continue;
+      shiftReferenceLines(ref, fileLine(ref.line) - ref.line);
+      ref.fromNodeId = componentNodeId;
+      ref.filePath = this.filePath;
+      ref.language = 'astro';
+      const key = referenceKey(ref);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      this.unresolvedReferences.push(ref);
     }
   }
 
@@ -248,7 +276,7 @@ function mergeEmbeddedResult(result: ExtractionResult, lineOffset: number, hostL
   }
   for (const ref of result.unresolvedReferences) {
     if (embeddedFileIds.has(ref.fromNodeId)) ref.fromNodeId = parentNodeId;
-    ref.line += lineOffset;
+    shiftReferenceLines(ref, lineOffset);
     ref.filePath = filePath;
     ref.language = hostLanguage;
     refs.push(ref);
@@ -257,6 +285,17 @@ function mergeEmbeddedResult(result: ExtractionResult, lineOffset: number, hostL
     if (error.line) error.line += lineOffset;
     errors.push(error);
   }
+}
+
+function shiftReferenceLines(ref: UnresolvedReference, lineOffset: number): void {
+  ref.line += lineOffset;
+  const memberCall = ref.memberCall;
+  if (memberCall?.ownerStartLine !== undefined) memberCall.ownerStartLine += lineOffset;
+  if (memberCall?.binding?.kind === 'local') memberCall.binding.ownerStartLine += lineOffset;
+}
+
+function referenceKey(ref: UnresolvedReference): string {
+  return [ref.fromNodeId, ref.referenceName, ref.referenceKind, ref.line, ref.column].join('\0');
 }
 
 function basename(filePath: string): string {
@@ -270,13 +309,6 @@ function lineNumber(source: string, index: number): number {
 function columnNumber(source: string, index: number): number {
   const lastNewline = source.lastIndexOf('\n', index - 1);
   return index - lastNewline - 1;
-}
-
-function coveredRanges(source: string, regex: RegExp): Array<[number, number]> {
-  const ranges: Array<[number, number]> = [];
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(source)) !== null) ranges.push([match.index, match.index + match[0].length]);
-  return ranges;
 }
 
 function normalizeTemplatePath(value: string): string {

@@ -4774,6 +4774,33 @@ hydrate();
     expect(result.unresolvedReferences.find((ref) => ref.referenceName === 'Header' && ref.referenceKind === 'references')).toBeDefined();
   });
 
+  it('should attribute Astro frontmatter initializer and template expression calls to the component, parse scripts as TypeScript, and read tags only from the template', () => {
+    const code = `---
+import Card from '../components/Card.astro';
+import { loadPosts, formatDate } from '../lib/posts';
+const posts: Array<Post> = await loadPosts();
+---
+<ul>{posts.map((post) => <li><Card title={post.title} />{formatDate(post.date)}</li>)}</ul>
+<!-- <Ghost /> -->
+<p>Don't {formatDate(new Date())}</p>
+<style>.card { color: red; }</style>
+<script>
+  const list = document.querySelector<HTMLElement>('ul');
+  function hydrate(target: HTMLElement) { target.dataset.ready = 'true'; }
+  if (list) hydrate(list);
+</script>
+`;
+    const result = extractFromSource('src/pages/blog.astro', code);
+    const component = result.nodes.find((node) => node.kind === 'component' && node.name === 'blog')!;
+    const componentCalls = result.unresolvedReferences
+      .filter((ref) => ref.fromNodeId === component.id && ref.referenceKind === 'calls')
+      .map((ref) => `${ref.referenceName}@${ref.line}`);
+
+    expect(componentCalls).toEqual(expect.arrayContaining(['loadPosts@4', 'formatDate@6', 'formatDate@8']));
+    expect(result.nodes.find((node) => node.kind === 'function' && node.name === 'hydrate')?.startLine).toBe(12);
+    expect(result.unresolvedReferences.filter((ref) => ref.fromNodeId === component.id && ref.referenceKind === 'references').map((ref) => ref.referenceName)).toEqual(['Card']);
+  });
+
   it('should extract Jinja blocks and static template references', () => {
     const code = `{% extends "base.html" %}
 {% block content %}
