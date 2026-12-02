@@ -76,7 +76,7 @@ Today that covers **43 language/source modes** and **25 framework/runtime resolv
 
 | Ecosystem | Language/source modes | Framework/runtime resolvers |
 |---|---|---|
-| Web and JavaScript | TypeScript, JavaScript, TSX, JSX, Svelte, Vue, Astro, Liquid | Hono, Express/Koa-style routing, NestJS, React/React Router, Svelte/SvelteKit, Vue/Nuxt |
+| Web and JavaScript | TypeScript, JavaScript, TSX, JSX, Svelte, Vue, Astro, Liquid | Hono, Express/Koa-style routing, NestJS, React/React Router, Svelte/SvelteKit, Vue/Nuxt, Astro (file routes and endpoints, islands, content collections) |
 | Python and templates | Python, Jinja | Django/DRF, Flask/Flask-RESTful, FastAPI |
 | JVM | Java, Kotlin, Scala, Groovy | Spring, Play Framework |
 | Native and Apple | C, C++, Objective-C, Swift, SystemVerilog | SwiftUI, UIKit, Vapor, Swift–Objective-C bridge |

@@ -176,6 +176,7 @@ Status legend: ✅ done+validated · 🔬 hole identified · ⬜ not started.
 | TypeScript/JS | React / observer / EventEmitter / React Router | state→render; dispatch→callback; route→component | S + X | ✅ rendering+dispatch (excalidraw); **React Router JSX routing** `<Route path component={C}/>` (v5) + `element={<C/>}` (v6) → component (react-realworld **0→10, 10/10**). + **object data-router** `createBrowserRouter([{path, element/Component}])` (literal form); Next.js config/`nextjs-pages` false-positives FIXED. 🔬 lazy data-router (`path: paths.x.path, lazy: () => import()` — variable paths + lazy modules) |
 | TypeScript/JS | Vue / Nuxt | template events (@click→handler); component composition; reactive→render | S + X | ✅ events + composition (vitepress S / vben M / element-plus L); 🔬 reactive→render (vue-core Proxy runtime — frontier, deferred) |
 | TypeScript/JS | Svelte / SvelteKit | template calls/composition; SvelteKit action→api; store→DOM | X | ✅ already strong (realworld S / skeleton M / shadcn L): template `{fn()}` calls, `<Pascal/>` composition, `import * as api` namespace, `load`→api all work out of the box. + exported-const object-of-functions extraction (SvelteKit `actions`). 🔬 `$lib`-namespace-from-action + store/reactive frontier |
+| TypeScript/JS | Astro | route → page → data loader → content collection; page → layout/component/island | R + S + X | ✅ (blog example S / private content site M / Starlight L): `src/pages` routes + endpoints bound to page component, `getStaticPaths`, and HTTP handlers; frontmatter initializer and template `{expr}` calls attributed to the component; import-precise `jsx-render` edges with `client:*` in `via`; `getCollection('x')` → collection definition scoped to the reader's project. 🔬 dynamic `Astro.glob`/`import.meta.glob` loaders, framework-island internals |
 | TypeScript/JS | Express / Koa | request → route → handler → service | R + X | ✅ named handlers + middleware + controller/service (resolver) + **inline arrow handlers → service body calls** (realworld S 19 / parse M / ghost L 65 edges). 🔬 custom routers (payload had 0 routes — not `app.get`-style) |
 | TypeScript/JS | NestJS | request → @Controller → DI service → repo | R | ✅ already well-covered (realworld S / immich M-L / amplication L): @decorator routes (HTTP/GraphQL/microservice/WS) via resolver + DI `this.svc.method()` controller→service resolves correctly at scale (name + co-location). No dynamic-dispatch hole. 🔬 committed `dist/` build output gets indexed (realworld) — general build-dir-ignore follow-up |
 | TypeScript/JS | RxJS / signals | subscribe → operator → observer | S | ⬜ |
@@ -242,6 +243,15 @@ Status legend: ✅ done+validated · 🔬 hole identified · ⬜ not started.
   (local/relative calls from actions connect). **Lesson: measure before assuming a hole** — modern Svelte
   barely uses `on:click={fn}` (form actions / callback props instead), so the assumed event-handler hole
   wasn't the real one; Svelte needed far less than Vue.
+- **Astro (validated 2026-12-02, withastro blog example S / private content site M / Starlight L).**
+  Before: no routes, Astro `<script>` parsed as JavaScript (generics such as `querySelector<HTMLElement>` became
+  phantom functions that other files linked to), frontmatter `const x = await load()` calls dropped, template
+  `{fn()}` calls never extracted, and the JSX child scan read frontmatter generics as tags. Now: every routable
+  `src/pages` file is a route bound to its handlers, the page component calls its loaders and template helpers,
+  render edges follow the page's own imports, and `getCollection`/`reference` reads reach the collection in the
+  reader's project (ambiguous multi-site reads are skipped). Explore treats "the X page" and "X collection"
+  questions as file intents, so a dynamic route page named `[id]` still leads the answer. Re-indexing is
+  stable; on the medium site, static Astro call edges went 70 → 274 with no edge to a non-component render target.
 - **Express / Koa (validated 2026-05-23, realworld S / parse M / ghost L) — high-value inline-handler fix.**
   The resolver already handled named handlers, middleware, and `XController.method`/`XService.method`.
   The real hole was **inline arrow route handlers** (`router.post('/x', async (req,res) => {...})` — the
