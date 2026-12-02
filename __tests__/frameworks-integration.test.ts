@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { SolidKG } from '../src';
+import { ToolHandler } from '../src/mcp/tools';
 import { initGrammars, loadAllGrammars } from '../src/extraction/grammars';
 
 beforeAll(async () => {
@@ -519,5 +520,87 @@ describe('C++ end-to-end — virtual override synthesis', () => {
     expect(edge, 'Iterator::Next should reach DBIter::Next via override synthesis').toBeDefined();
 
     cg.close();
+  });
+});
+
+describe('Astro end-to-end framework extraction', () => {
+  let tmpDir: string | undefined;
+  afterEach(() => {
+    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+    tmpDir = undefined;
+  });
+
+  it('connects routes, render bodies, template expressions, islands, and content collections', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-astro-'));
+    const write = (file: string, content: string): void => {
+      fs.mkdirSync(path.dirname(path.join(tmpDir!, file)), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir!, file), content);
+    };
+    write('package.json', JSON.stringify({ dependencies: { astro: '^5.0.0' } }));
+    write('src/content.config.ts',
+      "import { defineCollection, reference } from 'astro:content';\n" +
+      'const authors = defineCollection({});\n' +
+      "const blog = defineCollection({ schema: () => ({ author: reference('authors') }) });\n" +
+      'export const collections = { blog, authors };\n');
+    write('src/lib/posts.ts',
+      "import { getCollection } from 'astro:content';\n" +
+      "export async function loadPosts() { return getCollection('blog'); }\n" +
+      'export function formatDate(date: Date) { return date.toISOString(); }\n' +
+      'export function useForm() { return part(); }\n');
+    write('src/layouts/Base.astro', '---\nconst { title } = Astro.props;\n---\n<html><body><h1>{title}</h1><slot /></body></html>\n');
+    write('src/components/Card.astro', '<article><slot /></article>\n');
+    write('src/components/Counter.tsx', 'export default function Counter() { return null; }\n');
+    write('src/components/Form.astro', '<form></form>\n<script>\n  function part() { return 1; }\n  part();\n</script>\n');
+    write('src/pages/blog/[slug].astro',
+      "---\nimport Base from '../../layouts/Base.astro';\n" +
+      "import Card from '../../components/Card.astro';\n" +
+      "import Counter from '../../components/Counter.tsx';\n" +
+      "import { loadPosts, formatDate } from '../../lib/posts';\n" +
+      'export async function getStaticPaths() { return (await loadPosts()).map((post) => ({ params: { slug: post.id } })); }\n' +
+      'const posts = await loadPosts();\n---\n' +
+      '<Base title="Blog"><Card /><Counter client:load />{formatDate(new Date())}</Base>\n');
+    write('src/pages/rss.xml.ts', "export async function GET() { return new Response(''); }\n");
+    write('src/lib/paging.ts', 'export function page(items: unknown[], size: number) { return items.slice(0, size); }\n');
+
+    const cg = SolidKG.initSync(tmpDir);
+    try {
+      await cg.indexAll();
+      const nodeNamed = (name: string, kind: string) => [...cg.getNodesByKind(kind as never)].find((node) => node.name === name)!;
+      const targetsOf = (id: string) => cg.getOutgoingEdges(id).map((edge) => ({ edge, target: cg.getNode(edge.target)! }));
+
+      const page = nodeNamed('[slug]', 'component');
+      const pageRoute = nodeNamed('/blog/[slug]', 'route');
+      expect(targetsOf(pageRoute.id).map(({ target }) => target.name).sort()).toEqual(['[slug]', 'getStaticPaths']);
+      const endpoint = nodeNamed('GET /rss.xml', 'route');
+      expect(targetsOf(endpoint.id).map(({ target }) => target.name)).toEqual(['GET']);
+
+      const pageCalls = targetsOf(page.id).filter(({ edge }) => edge.kind === 'calls');
+      expect(pageCalls.filter(({ edge }) => !edge.provenance).map(({ target }) => `${target.name}:${target.filePath}`).sort())
+        .toEqual(['formatDate:src/lib/posts.ts', 'loadPosts:src/lib/posts.ts']);
+      const renders = pageCalls.filter(({ edge }) => edge.metadata?.synthesizedBy === 'jsx-render');
+      expect(renders.map(({ edge, target }) => `${target.filePath}|${edge.metadata?.via}`).sort()).toEqual([
+        'src/components/Card.astro|Card',
+        'src/components/Counter.tsx|Counter client:load',
+        'src/layouts/Base.astro|Base',
+      ]);
+
+      const collectionEdges = (name: string) => targetsOf(nodeNamed(name, name === 'loadPosts' ? 'function' : 'constant').id)
+        .filter(({ edge }) => edge.metadata?.synthesizedBy === 'astro-content-collection')
+        .map(({ edge, target }) => `${edge.metadata?.via}('${edge.metadata?.collection}') -> ${target.name}`);
+      expect(collectionEdges('loadPosts')).toEqual(["getCollection('blog') -> blog"]);
+      expect(collectionEdges('blog')).toEqual(["reference('authors') -> authors"]);
+
+      const useForm = nodeNamed('useForm', 'function');
+      expect(targetsOf(useForm.id).filter(({ target }) => target.filePath === 'src/components/Form.astro')).toEqual([]);
+
+      const firstExploredFile = async (query: string) => {
+        const result = await new ToolHandler(cg).execute('solidkg_explore', { query });
+        return /^#### (\S+)/m.exec(result.content[0]!.text)?.[1];
+      };
+      expect(await firstExploredFile('How does the blog post page load its posts?')).toBe('src/pages/blog/[slug].astro');
+      expect(await firstExploredFile('Where do blog collection entries come from?')).toBe('src/content.config.ts');
+    } finally {
+      cg.close();
+    }
   });
 });

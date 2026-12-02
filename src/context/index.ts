@@ -816,6 +816,8 @@ export class ContextBuilder {
         ? `flutter-build (heuristic) via ${m.via ? String(m.via) : 'setState'}${at}`
         : m.synthesizedBy === 'cpp-override'
         ? `cpp-override (heuristic)${m.via ? ` via \`${String(m.via)}\`` : ''}${at}`
+        : m.synthesizedBy === 'astro-content-collection'
+        ? `astro content collection (heuristic) \`${String(m.via || 'getCollection')}('${String(m.collection || '')}')\`${at}`
         : null;
       if (!label) continue;
       synthByPair.set(`${e.source}>${e.target}`, label);

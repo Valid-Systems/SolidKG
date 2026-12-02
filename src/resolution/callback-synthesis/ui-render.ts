@@ -2,6 +2,8 @@ import type { Edge, Node } from '../../types';
 import type { QueryBuilder } from '../../db/queries';
 import type { ResolutionContext } from '../types';
 import { MAX_CALLBACKS_PER_CHANNEL, MAX_JSX_CHILDREN, methodsContainedBy, sliceLines } from './shared';
+import { astroComponentTags, parseAstroSource } from '../../extraction/astro-template';
+import { resolveAstroComponent } from '../frameworks/astro';
 
 const SETSTATE_RE = /this\.setState\s*\(/;
 const FLUTTER_SETSTATE_RE = /\bsetState\s*\(/;
@@ -71,6 +73,7 @@ export function reactJsxChildEdges(ctx: ResolutionContext): Edge[] {
   const seen = new Set<string>();
   const parentKinds = new Set(['method', 'function', 'component']);
   for (const file of ctx.getAllFiles()) {
+    if (file.endsWith('.astro')) continue;
     const content = ctx.readFile(file);
     if (!content || (!content.includes('</') && !content.includes('/>'))) continue;
     const parents = ctx.getNodesInFile(file).filter((node) => parentKinds.has(node.kind));
@@ -105,6 +108,39 @@ export function reactJsxChildEdges(ctx: ResolutionContext): Edge[] {
         });
         added++;
       }
+    }
+  }
+  return edges;
+}
+
+export function astroTemplateEdges(ctx: ResolutionContext): Edge[] {
+  const edges: Edge[] = [];
+  for (const file of ctx.getAllFiles()) {
+    if (!file.endsWith('.astro')) continue;
+    const content = ctx.readFile(file);
+    const component = content ? ctx.getNodesInFile(file).find((node) => node.kind === 'component') : undefined;
+    if (!content || !component) continue;
+    const children = new Map<string, { target: Node; name: string; line: number; directives: Set<string> }>();
+    for (const tag of astroComponentTags(parseAstroSource(content).template)) {
+      const target = resolveAstroComponent(tag.name, file, ctx);
+      if (!target || target.id === component.id) continue;
+      const child = children.get(target.id) ?? { target, name: tag.name, line: tag.line, directives: new Set<string>() };
+      for (const directive of tag.directives) child.directives.add(directive);
+      children.set(target.id, child);
+    }
+    for (const child of [...children.values()].slice(0, MAX_JSX_CHILDREN)) {
+      edges.push({
+        source: component.id,
+        target: child.target.id,
+        kind: 'calls',
+        line: child.line,
+        provenance: 'heuristic',
+        metadata: {
+          synthesizedBy: 'jsx-render',
+          via: [child.name, ...child.directives].join(' '),
+          registeredAt: `${file}:${child.line}`,
+        },
+      });
     }
   }
   return edges;

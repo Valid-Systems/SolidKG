@@ -228,6 +228,8 @@ const DEFAULT_IGNORE_DIRS: ReadonlySet<string> = new Set([
   'lua_modules', '.luarocks',
   // Delphi / RAD Studio IDE backups (duplicate .pas source — would double-count)
   '__history', '__recovery',
+  // Coding-agent skill bundles installed from registries (skills-lock.json)
+  '.agents',
   // Generic cache
   '.cache',
 ]);

@@ -3,7 +3,8 @@ import type { QueryBuilder } from '../db/queries';
 import type { ResolutionContext } from './types';
 import { fieldChannelEdges } from './callback-synthesis/observer';
 import { eventEmitterEdges } from './callback-synthesis/event-emitter';
-import { reactRenderEdges, reactJsxChildEdges, vueTemplateEdges, flutterBuildEdges } from './callback-synthesis/ui-render';
+import { reactRenderEdges, reactJsxChildEdges, vueTemplateEdges, astroTemplateEdges, flutterBuildEdges } from './callback-synthesis/ui-render';
+import { astroContentCollectionEdges } from './callback-synthesis/astro-content';
 import { cppOverrideEdges, interfaceOverrideEdges } from './callback-synthesis/interface-dispatch';
 import { rnEventEdges, fabricNativeImplEdges } from './callback-synthesis/native-bridges';
 
@@ -14,6 +15,8 @@ export function synthesizeCallbackEdges(queries: QueryBuilder, ctx: ResolutionCo
     reactRenderEdges(queries, ctx),
     reactJsxChildEdges(ctx),
     vueTemplateEdges(ctx),
+    astroTemplateEdges(ctx),
+    astroContentCollectionEdges(ctx),
     flutterBuildEdges(queries, ctx),
     cppOverrideEdges(queries),
     interfaceOverrideEdges(queries),

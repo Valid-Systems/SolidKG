@@ -35,6 +35,7 @@ import { buildFailureAnswerPacket, buildNodeAnswerPacket, formatAnswerPacketMark
 import { buildGraphTraversalPacket, formatGraphTraversalPacketMarkdown, type GraphTraversalDirection, type GraphTraversalLimit, type GraphTraversalResult } from '../graph';
 import { mergeTraversalResults, relationCountsForEdges } from '../graph/traversal-results';
 import { extractExcludedRetrievalTerms, getStemVariants, isNonProductionQuery, isTestFile, selectRetrievalSearchTerms, tokenizeCodeForSearch } from '../search/query-utils';
+import { astroContentConfigRoot } from '../resolution/frameworks/astro';
 import { isRetrievalConceptCovered, selectRequiredRetrievalConcepts } from '../search/query-concepts';
 import { createHash } from 'crypto';
 import {
@@ -208,6 +209,51 @@ function exactExploreFileQueryTokens(query: string): Map<string, number> {
   return tokens;
 }
 
+const ROUTE_INTENT_RE = /\b(?:pages?|routes?|urls?|endpoints?|screens?)\b/i;
+const ROUTE_INTENT_TERMS = new Set(['page', 'pages', 'route', 'routes', 'url', 'urls', 'endpoint', 'endpoints', 'screen', 'screens']);
+const ROUTE_METHOD_PREFIX_RE = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ALL|ANY)\s+/i;
+const ROUTE_INTENT_FILE_CAP = 2;
+
+/**
+ * Files of the routes a question names by their path words ("the teaching page" → /library/teachings/[id]), so
+ * explore treats them like files named in the query. A dynamic route's page is otherwise unreachable by name: its
+ * component is called `[id]`. Returns nothing when more routes tie than the cap.
+ */
+function routeIntentFileTokens(cg: SolidKG, query: string): string[] {
+  if (!ROUTE_INTENT_RE.test(query)) return [];
+  const terms = selectRetrievalSearchTerms(query, 10).filter((term) => !ROUTE_INTENT_TERMS.has(term));
+  if (terms.length === 0) return [];
+  const forms = (word: string): string[] => [word, ...getStemVariants(word)];
+  let best = 0;
+  let files: string[] = [];
+  for (const route of cg.getNodesByKind('route')) {
+    const segmentForms = new Set(route.name.replace(ROUTE_METHOD_PREFIX_RE, '').split('/')
+      .filter((segment) => segment && !/^[[:*{(]/.test(segment))
+      .flatMap((segment) => tokenizeCodeForSearch(segment))
+      .flatMap((token) => forms(token.toLowerCase())));
+    const score = terms.filter((term) => forms(term).some((form) => segmentForms.has(form))).length;
+    if (score === 0 || score < best) continue;
+    if (score > best) {
+      best = score;
+      files = [];
+    }
+    const file = normalizeExplorePathToken(route.filePath);
+    if (!files.includes(file)) files.push(file);
+  }
+  return files.length <= ROUTE_INTENT_FILE_CAP ? files : [];
+}
+
+/** Astro content configs defining a collection the question names ("where do teachings collection entries come from"). */
+function collectionIntentFileTokens(cg: SolidKG, query: string): string[] {
+  if (!/\bcollections?\b/i.test(query)) return [];
+  const forms = new Set(selectRetrievalSearchTerms(query, 10).flatMap((term) => [term, ...getStemVariants(term)]));
+  return cg.getFiles()
+    .map((file) => file.path)
+    .filter((filePath) => astroContentConfigRoot(filePath) !== null && cg.getNodesInFile(filePath).some((node) =>
+      (node.kind === 'constant' || node.kind === 'variable') && forms.has(node.name.toLowerCase())))
+    .map(normalizeExplorePathToken);
+}
+
 function isNaturalLanguageExploreQuery(query: string): boolean {
   if (/[?]/.test(query)
     || /\b(?:how|what|why|where|when|does|this|the|through|from|into|with|and|or)\b/i.test(query)) {
@@ -233,7 +279,7 @@ function exactExploreSymbolQueryTokens(query: string): Set<string> {
         || /^[A-Z][a-z][A-Za-z0-9]*$/.test(value);
     };
     const qualifiedIdentifier = qualifiedParts.length > 1
-      && !/\.(?:java|kt|kts|ts|tsx|js|jsx|mjs|cjs|cs|py|go|rb|php|swift|rs|cpp|cc|cxx|c|h|hpp|scala|lua|dart|vue|svelte)$/i.test(explicitToken)
+      && !/\.(?:java|kt|kts|ts|tsx|js|jsx|mjs|cjs|cs|py|go|rb|php|swift|rs|cpp|cc|cxx|c|h|hpp|scala|lua|dart|vue|svelte|astro)$/i.test(explicitToken)
       && qualifiedParts.every((part) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(part))
       && qualifiedParts.some(isStrongIdentifier);
     if (naturalLanguageQuery) {
@@ -1709,6 +1755,14 @@ export class ToolHandler {
         registeredAt,
       };
     }
+    if (m?.synthesizedBy === 'astro-content-collection') {
+      const read = `\`${String(m.via || 'getCollection')}('${String(m.collection || '')}')\``;
+      return {
+        label: `astro-content-collection (heuristic) — ${read} reads the collection defined${at} (dynamic dispatch)`,
+        compact: `dynamic: astro-content-collection (heuristic) ${read}${at}`,
+        registeredAt,
+      };
+    }
     return null;
   }
 
@@ -2129,6 +2183,9 @@ export class ToolHandler {
     const retrievalQuery = exactFileTokens.size > 0
       ? [...exactFileAnchors, ...exactSymbolTokens].slice(0, 12).join(' ')
       : query;
+    for (const intentFile of [...collectionIntentFileTokens(cg, query), ...routeIntentFileTokens(cg, query)]) {
+      if (!exactFileTokens.has(intentFile)) exactFileTokens.set(intentFile, exactFileTokens.size);
+    }
     const maxCharsPerFile = exactSymbolTokens.size >= 4
       ? Math.max(3_000, Math.min(
         budget.maxCharsPerFile,
@@ -2265,13 +2322,11 @@ export class ToolHandler {
       return exactFileTokens.has(filePath) || exactFileTokens.has(qualifiedName) || exactFileTokens.has(name) || exactFileTokens.has(basenameOfPath(filePath));
     };
     const exactFileQueryOrder = (node: Node): number => {
-      if (node.kind !== 'file') return Number.POSITIVE_INFINITY;
-      const candidates = [
-        normalizeExplorePathToken(node.filePath),
-        normalizeExplorePathToken(node.qualifiedName ?? ''),
-        normalizeExplorePathToken(node.name),
-        basenameOfPath(normalizeExplorePathToken(node.filePath)),
-      ];
+      const filePath = normalizeExplorePathToken(node.filePath);
+      // Component files such as .astro have no file node; their symbols carry the file's place in the query.
+      const candidates = node.kind === 'file'
+        ? [filePath, normalizeExplorePathToken(node.qualifiedName ?? ''), normalizeExplorePathToken(node.name), basenameOfPath(filePath)]
+        : [filePath, basenameOfPath(filePath)];
       return Math.min(...candidates.map(token => exactFileTokens.get(token) ?? Number.POSITIVE_INFINITY));
     };
 
@@ -2284,7 +2339,8 @@ export class ToolHandler {
         const indexedPath = exactIndexedFilePaths.get(token);
         if (!indexedPath) continue;
         matchedExactBasenames.add(basenameOfPath(token));
-        for (const node of cg.getNodesInFile(indexedPath).slice(0, 20)) {
+        const fileNodes = cg.getNodesInFile(indexedPath).filter((node) => node.kind !== 'import' && node.kind !== 'export');
+        for (const node of fileNodes.slice(0, 20)) {
           if (!subgraph.nodes.has(node.id)) subgraph.nodes.set(node.id, node);
           if (!subgraph.roots.includes(node.id)) subgraph.roots.push(node.id);
         }
