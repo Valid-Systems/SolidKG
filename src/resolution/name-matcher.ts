@@ -117,6 +117,8 @@ function isEligibleTerminalCallableTarget(
   candidate: Node,
   context: ResolutionContext,
 ): boolean {
+  // Other modules reach an .astro file's symbols only through imports (its component or exported types), never by bare name.
+  if (candidate.language === 'astro' && candidate.kind !== 'component' && candidate.filePath !== ref.filePath) return false;
   if (ref.referenceKind !== 'calls') return true;
   if (!CALLABLE_TARGET_KINDS.has(candidate.kind)) return false;
   if (isTopLevelCandidate(candidate)) return true;

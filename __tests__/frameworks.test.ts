@@ -1268,6 +1268,33 @@ describe('svelteResolver.extract (smoke)', () => {
   });
 });
 
+import { astroResolver, astroRoutePath } from '../src/resolution/frameworks/astro';
+
+describe('Astro file-based routes', () => {
+  it('maps src/pages files to route paths and skips files Astro does not route', () => {
+    expect(astroRoutePath('src/pages/index.astro')).toBe('/');
+    expect(astroRoutePath('src/pages/blog/[slug].astro')).toBe('/blog/[slug]');
+    expect(astroRoutePath('apps/web/src/pages/docs/[...slug]/index.astro')).toBe('/docs/[...slug]');
+    expect(astroRoutePath('src/pages/feed.xml.ts')).toBe('/feed.xml');
+    expect(astroRoutePath('src/pages/_draft.astro')).toBeNull();
+    expect(astroRoutePath('src/pages/_partials/card.astro')).toBeNull();
+    expect(astroRoutePath('src/pages/env.d.ts')).toBeNull();
+    expect(astroRoutePath('src/components/Card.astro')).toBeNull();
+  });
+
+  it('emits one page route bound to the component and getStaticPaths', () => {
+    const result = astroResolver.extract!('src/pages/blog/[slug].astro', '---\nexport async function getStaticPaths() { return []; }\nexport const prerender = false;\n---\n<h1>Post</h1>\n');
+    expect(result.nodes.map((node) => [node.name, node.signature])).toEqual([['/blog/[slug]', 'Astro page (on-demand)']]);
+    expect(result.references.map((ref) => ref.referenceName)).toEqual(['[slug]', 'getStaticPaths']);
+  });
+
+  it('emits one endpoint route per exported HTTP handler', () => {
+    const result = astroResolver.extract!('src/pages/api/items.ts', 'export async function GET() {}\nexport const POST: APIRoute = async () => new Response();\nconst DELETE = 1;\n');
+    expect(result.nodes.map((node) => [node.name, node.startLine])).toEqual([['GET /api/items', 1], ['POST /api/items', 2]]);
+    expect(result.references.map((ref) => ref.referenceName)).toEqual(['GET', 'POST']);
+  });
+});
+
 // Regression tests: commented-out and docstring route examples must NOT
 // surface as phantom route nodes. These would have failed before the
 // strip-comments wiring (the regex would happily scan comments/docstrings).

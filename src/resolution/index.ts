@@ -18,6 +18,7 @@ import {
 import { matchReference, resolveBoundLocalMemberCall } from './name-matcher';
 import { resolveBoundImportMemberCall, resolveViaImport, resolveImportPath, extractImportMappings, extractReExports } from './import-resolver';
 import { detectFrameworks } from './frameworks';
+import { isAstroTemplateGlobal } from './frameworks/astro';
 import { synthesizeCallbackEdges } from './callback-synthesizer';
 import { synthesizeSemanticHyperedges } from '../hypergraph/synthesizer';
 import { loadProjectAliases, type AliasMap } from './path-aliases';
@@ -842,7 +843,11 @@ export class ReferenceResolver {
   private isBuiltInOrExternal(ref: UnresolvedRef): boolean {
     const name = ref.referenceName;
     const isJsTs = ref.language === 'typescript' || ref.language === 'javascript'
-      || ref.language === 'tsx' || ref.language === 'jsx';
+      || ref.language === 'tsx' || ref.language === 'jsx' || ref.language === 'astro';
+
+    if (isAstroTemplateGlobal(ref, this.context)) {
+      return true;
+    }
 
     // JavaScript/TypeScript built-ins
     if (isJsTs && JS_BUILT_INS.has(name)) {

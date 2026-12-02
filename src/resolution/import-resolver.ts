@@ -17,6 +17,7 @@ const EXTENSION_RESOLUTION: Record<string, string[]> = {
   javascript: ['.js', '.jsx', '.mjs', '.cjs', '/index.js', '/index.jsx'],
   tsx: ['.tsx', '.ts', '.d.ts', '.js', '.jsx', '/index.tsx', '/index.ts', '/index.js'],
   jsx: ['.jsx', '.js', '/index.jsx', '/index.js'],
+  astro: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.astro', '/index.ts', '/index.tsx', '/index.js', '/index.astro'],
   python: ['.py', '/__init__.py'],
   go: ['.go'],
   rust: ['.rs', '/mod.rs'],
@@ -75,7 +76,7 @@ function isExternalImport(
   }
 
   // Common external patterns
-  if (language === 'typescript' || language === 'javascript' || language === 'tsx' || language === 'jsx') {
+  if (isJavaScriptFamilyLanguage(language)) {
     // Node built-ins
     if (['fs', 'path', 'os', 'crypto', 'http', 'https', 'url', 'util', 'events', 'stream', 'child_process', 'buffer'].includes(importPath)) {
       return true;
@@ -212,7 +213,7 @@ export function extractImportMappings(
 ): ImportMapping[] {
   const mappings: ImportMapping[] = [];
 
-  if (language === 'typescript' || language === 'javascript' || language === 'tsx' || language === 'jsx') {
+  if (isJavaScriptFamilyLanguage(language)) {
     mappings.push(...extractJSImports(content));
   } else if (language === 'python') {
     mappings.push(...extractPythonImports(content));
@@ -238,8 +239,8 @@ function extractJSImports(content: string): ImportMapping[] {
   while ((match = importRegex.exec(content)) !== null) {
     const [, defaultImport, namedImports, star, namespaceAlias, source] = match;
 
-    // Default import
-    if (defaultImport) {
+    // Default import (`import type { X }` captures the `type` keyword here)
+    if (defaultImport && defaultImport !== 'type') {
       mappings.push({
         localName: defaultImport,
         exportedName: 'default',
@@ -251,7 +252,7 @@ function extractJSImports(content: string): ImportMapping[] {
 
     // Named imports
     if (namedImports) {
-      const names = namedImports.split(',').map((s) => s.trim());
+      const names = namedImports.split(',').map((s) => s.trim().replace(/^type\s+/, ''));
       for (const name of names) {
         const aliasMatch = name.match(/(\w+)\s+as\s+(\w+)/);
         if (aliasMatch) {
@@ -775,7 +776,7 @@ function findMethodOnOwner(
   return methods.length === 1 ? methods[0] : undefined;
 }
 
-const JAVASCRIPT_FAMILY_LANGUAGES: readonly Language[] = ['javascript', 'jsx', 'typescript', 'tsx'];
+const JAVASCRIPT_FAMILY_LANGUAGES: readonly Language[] = ['javascript', 'jsx', 'typescript', 'tsx', 'astro'];
 
 function isJavaScriptFamilyLanguage(language: Language): boolean {
   return JAVASCRIPT_FAMILY_LANGUAGES.includes(language);
